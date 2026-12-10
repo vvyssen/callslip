@@ -716,6 +716,63 @@ try {
     await second.close();
   }
 
+  // ------------------------------------------------ a download manager installed
+  // A third browser, with a stand-in for a download manager's extension
+  // (tests/meddler) installed before Callslip. It renames other extensions'
+  // downloads and takes EBSCO's away. In a real browser this left papers
+  // named "retrieve.pdf" and the EBSCO route saying its download was gone.
+  const third = await launch({ profile: join(work, "profile-3"), downloads: join(work, "downloads-3"), extraArgs: fake.chromeArgs });
+  try {
+    await third.loadExtension(join(root, "tests", "meddler"));
+    await sleep(600);
+    const id3 = await third.loadExtension(extension);
+    await sleep(1200);
+    const popup3 = await third.open(`chrome-extension://${id3}/popup.html`);
+    await third.waitFor(popup3, "Boolean(globalThis.chrome?.downloads) && document.readyState === 'complete'", 15000);
+    const finished3 = async (jobId) => {
+      const mine = `chrome.storage.session.get('jobs').then((data) => (data.jobs || []).find((item) => item.id === ${JSON.stringify(jobId)}))`;
+      await third.waitFor(popup3, `${mine}.then((item) => Boolean(item) && item.status !== 'running')`, 60000, 400).catch(() => {});
+      return third.evaluate(popup3, mine);
+    };
+    const savedAs = (name) => existsSync(join(work, "downloads-3", name)) && readFileSync(join(work, "downloads-3", name)).subarray(0, 5).toString() === "%PDF-";
+    const ask3 = (candidate) => third.evaluate(popup3, `chrome.runtime.sendMessage(${JSON.stringify({ type: "download", candidate })})`);
+
+    // What the stand-in does to a download nobody defends: the name asked for is lost.
+    const lost = await third.evaluate(popup3, `(async () => {
+      const id = await chrome.downloads.download({ url: "https://journal.example-press.org/files/paper.pdf", filename: "asked-for.pdf" });
+      for (let i = 0; i < 60; i += 1) {
+        const [item] = await chrome.downloads.search({ id });
+        if (item?.state === "complete") return item.filename.split("/").pop();
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+      return "never finished";
+    })()`);
+    check("(the stand-in download manager does rename other extensions' downloads)", lost === "paper.pdf", lost);
+
+    let started3 = await ask3({ doi: NO_PATTERN.doi, title: NO_PATTERN.title, pagePdf: "https://journal.example-press.org/files/paper.pdf" });
+    let done3 = await finished3(started3.id);
+    check("a paper keeps its name when another extension names downloads", done3?.status === "done" && done3.filename === NO_PATTERN.file && savedAs(NO_PATTERN.file), `${done3?.status} ${done3?.filename || ""} ${done3 ? routes(done3) : ""}`);
+
+    started3 = await ask3({ doi: INFORMS[0].doi, title: INFORMS[0].title });
+    done3 = await finished3(started3.id);
+    check("EBSCO's PDF is saved, under its name, where a download manager takes downloads over", done3?.status === "done" && done3.provider === "EBSCO" && done3.filename === INFORMS[0].file && savedAs(INFORMS[0].file), `${done3?.status} ${done3?.provider || ""} ${done3?.filename || ""} ${done3 ? routes(done3) : ""}`);
+    const from3 = done3?.downloadId ? await third.evaluate(popup3, `chrome.downloads.search({ id: ${done3.downloadId} }).then(([item]) => item?.url || "")`) : "";
+    check("because it is saved from memory, not handed over as an address", from3.startsWith("blob:chrome-extension://"), from3.slice(0, 40));
+    // Chrome gives the extension installed last the final word on a name. A
+    // second copy of the stand-in, installed after Callslip, has it.
+    const later = join(work, "meddler-later");
+    cpSync(join(root, "tests", "meddler"), later, { recursive: true });
+    await third.loadExtension(later);
+    await sleep(800);
+    started3 = await ask3({ doi: IN_EBSCO.doi, title: IN_EBSCO.title });
+    done3 = await finished3(started3.id);
+    check("and it keeps its name even when that extension has the last word on names", done3?.status === "done" && done3.provider === "EBSCO" && done3.filename === IN_EBSCO.file && savedAs(IN_EBSCO.file), `${done3?.status} ${done3?.provider || ""} ${done3?.filename || ""} ${done3 ? routes(done3) : ""}`);
+    await sleep(600);
+    check("and the page that held it is closed again", !(await third.targets()).some((target) => target.url.endsWith("/offscreen.html")), JSON.stringify((await third.targets()).map((target) => target.url.slice(0, 60))));
+  } finally {
+    await third.close();
+  }
+
   check("no errors in the extension's consoles", errors.length === 0, errors.join(" | "));
 } catch (error) {
   failures.push("aborted");

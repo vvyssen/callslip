@@ -234,7 +234,9 @@ async function finishDownload(id, { race = null, key = null, stopped = () => fal
       throw new Stopped();
     }
     const [item] = await chrome.downloads.search({ id });
-    if (!item) throw new StepError("download disappeared");
+    // Gone from Chrome's own list: something else removed it, which is what a
+    // download manager's extension does when it takes a download over.
+    if (!item) throw new StepError("taken over by a download manager");
     if (item.state === "interrupted") {
       await discardDownload(id);
       throw new StepError(INTERRUPT_REASONS[item.error] || `interrupted (${item.error || "unknown"})`);
@@ -274,36 +276,184 @@ async function finishDownload(id, { race = null, key = null, stopped = () => fal
 const ANSWER_WAIT = 45000;
 const LATE = Symbol("late");
 
+// ------------------------------------------------------------ the file's name
+//
+// The name asked for in downloads.download() is only a first suggestion. Chrome
+// then asks every extension that listens what the file should be called, and
+// any answer replaces ours: with a download manager's extension installed, a
+// paper came out as "retrieve.pdf" or "2002.11137v1.pdf" instead of under its
+// cite key. So while a download of ours is on its way, this extension answers
+// that question too, with the name it asked for. For every other download it
+// answers "no opinion", and it stops listening when its own are done, so the
+// browser's other downloads neither wake nor wait for it.
+//
+// Chrome lets the extension installed last have the final say, so one that
+// names downloads and was installed after this one can still take the name.
+// (Not from a file saved from memory, below: that one starts out rightly named.)
+const wantedNames = new Map(); // the address asked for -> { name, count }
+let naming = false;
+
+function nameIt(item, suggest) {
+  const wanted = wantedNames.get(item.url);
+  if (wanted) suggest({ filename: wanted.name, conflictAction: "uniquify" });
+  else suggest();
+}
+
+function listenForNames(on) {
+  if (on === naming) return;
+  naming = on;
+  if (on) chrome.downloads.onDeterminingFilename.addListener(nameIt);
+  else chrome.downloads.onDeterminingFilename.removeListener(nameIt);
+}
+
+// Asks for `name` for the download about to start at `url`. Returns what to
+// call when that download no longer needs it.
+function wantName(url, name) {
+  const wanted = wantedNames.get(url) || { name, count: 0 };
+  wanted.count += 1;
+  wantedNames.set(url, wanted);
+  listenForNames(true);
+  return () => {
+    wanted.count -= 1;
+    if (wanted.count <= 0) wantedNames.delete(url);
+    if (!wantedNames.size) listenForNames(false);
+  };
+}
+
+// Chrome remembers who was listening when the worker last stopped. Had it been
+// stopped in the middle of a download, it would be woken for every download in
+// the browser from then on. Listening for a moment on each start and then
+// stopping clears that, and answers the download that did the waking.
+listenForNames(true);
+setTimeout(() => {
+  if (!wantedNames.size) listenForNames(false);
+}, 5000);
+
 // "uniquify", not "overwrite": a failed attempt must never replace (and then
 // take down with it) a good copy saved earlier under the same cite key.
 async function saveFrom(url, candidate, settings, race = null, key = null) {
   const halt = stopper();
   race?.onStop(key, halt.stop);
-  // downloads.download() answers once the server has, which can take a while.
-  const starting = chrome.downloads.download({
-    url,
-    filename: downloadPath(candidate, settings.subfolder),
-    conflictAction: "uniquify",
-    saveAs: false,
-  });
-  // Whenever a download we gave up on does start, it is no longer wanted.
-  const disown = () => starting.then(discardDownload, () => {});
-  let id;
+  const filename = downloadPath(candidate, settings.subfolder);
+  const unname = wantName(url, filename);
   try {
-    id = await halt.until(Promise.race([starting, sleep(ANSWER_WAIT).then(() => LATE)]));
-  } catch (error) {
-    if (error instanceof Stopped) {
-      disown();
-      throw error;
+    // downloads.download() answers once the server has, which can take a while.
+    const starting = chrome.downloads.download({ url, filename, conflictAction: "uniquify", saveAs: false });
+    // Whenever a download we gave up on does start, it is no longer wanted.
+    const disown = () => starting.then(discardDownload, () => {});
+    let id;
+    try {
+      id = await halt.until(Promise.race([starting, sleep(ANSWER_WAIT).then(() => LATE)]));
+    } catch (error) {
+      if (error instanceof Stopped) {
+        disown();
+        throw error;
+      }
+      throw new StepError(error?.message || "download could not start");
     }
-    throw new StepError(error?.message || "download could not start");
+    if (id === LATE) {
+      disown();
+      throw new StepError("no answer from the server");
+    }
+    const item = await finishDownload(id, { race, key, stopped: () => halt.stopped });
+    return { downloadId: id, filename: item.filename };
+  } finally {
+    unname();
   }
-  if (id === LATE) {
-    disown();
-    throw new StepError("no answer from the server");
+}
+
+// ------------------------------------------------------- saving from memory
+//
+// A download manager's extension takes a download over by cancelling it in the
+// browser and fetching its address again itself. The file then lands under
+// whatever that program makes of the address ("retrieve.pdf" for EBSCO), and
+// the browser has nothing to show for it. What such a program cannot take is a
+// file the browser already holds: EBSCO's own Download button saves the PDF
+// from memory, and that is done here too. The PDF is fetched by a page of this
+// extension that has no window (offscreen.js), checked to be a PDF by its
+// first bytes, and saved from there under its cite key. It is still fetched
+// once, from the address EBSCO's viewer asked for.
+//
+// Only for addresses this extension may read, which is EBSCO's content server.
+
+// The file could not be fetched this way at all; its address may still work.
+class NoMemory extends Error {}
+
+let memoryUsers = 0;
+let offscreenOpening = null;
+
+async function openOffscreen() {
+  if (await chrome.offscreen.hasDocument()) return;
+  offscreenOpening ||= chrome.offscreen
+    .createDocument({
+      url: "offscreen.html",
+      reasons: ["BLOBS"],
+      justification: "Holds a paper's PDF in memory so that it can be saved under its proper file name.",
+    })
+    .finally(() => {
+      offscreenOpening = null;
+    });
+  await offscreenOpening;
+}
+
+async function inMemory(message) {
+  await openOffscreen();
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await chrome.runtime.sendMessage({ target: "offscreen", ...message });
+    } catch (error) {
+      // The page is there but has not started listening yet.
+      if (attempt >= 5) throw error;
+      await sleep(100);
+    }
   }
-  const item = await finishDownload(id, { race, key, stopped: () => halt.stopped });
-  return { downloadId: id, filename: item.filename };
+}
+
+async function saveFromMemory(url, candidate, settings, race = null, key = null) {
+  const halt = stopper();
+  race?.onStop(key, halt.stop);
+  const id = crypto.randomUUID();
+  memoryUsers += 1;
+  try {
+    let opened;
+    try {
+      opened = await halt.until(inMemory({ type: "blob:open", id, url }));
+    } catch (error) {
+      if (error instanceof Stopped) throw error;
+      throw new NoMemory(error?.message || String(error));
+    }
+    if (opened?.error) throw new NoMemory(opened.error);
+    if (!opened?.pdf) {
+      const page = /html|^text\/|json|xml/.test(opened?.mime || "");
+      throw new StepError(page ? (looksLikeSignIn(opened.finalUrl) ? "sign-in required" : "got a web page, not a PDF") : "not a PDF");
+    }
+    if (race && !race.claim(key)) throw new Stopped();
+    const held = await halt.until(inMemory({ type: "blob:finish", id }));
+    if (!held?.url) throw new StepError(held?.error || "download failed");
+    const filename = downloadPath(candidate, settings.subfolder);
+    const unname = wantName(held.url, filename);
+    try {
+      // Started by the page, with the file's name on the link; the folder, if
+      // one is set, comes from our answer to the naming question.
+      let downloadId = null;
+      const started = await inMemory({ type: "blob:save", id, name: filename.split("/").pop() }).catch(() => null);
+      for (let waited = 0; started?.started && downloadId === null && waited < 5000; waited += 100) {
+        const [item] = await chrome.downloads.search({ url: held.url });
+        if (item) downloadId = item.id;
+        else await sleep(100);
+      }
+      // The page's download did not show up: ask for it the ordinary way.
+      downloadId ??= await chrome.downloads.download({ url: held.url, filename, conflictAction: "uniquify", saveAs: false });
+      const item = await finishDownload(downloadId, { stopped: () => halt.stopped });
+      return { downloadId, filename: item.filename };
+    } finally {
+      unname();
+    }
+  } finally {
+    await chrome.runtime.sendMessage({ target: "offscreen", type: "blob:drop", id }).catch(() => {});
+    memoryUsers -= 1;
+    if (!memoryUsers) chrome.offscreen.closeDocument().catch(() => {});
+  }
 }
 
 async function viaPage(candidate, settings, note, race) {
@@ -554,7 +704,13 @@ async function viaEbsco(candidate, settings, note, race) {
     // Closing the tab ends the viewer's own request for the file.
     closeTab();
     note("saving");
-    return await saveFrom(pdf, candidate, settings, race, "ebsco");
+    try {
+      return await saveFromMemory(pdf, candidate, settings, race, "ebsco");
+    } catch (error) {
+      if (!(error instanceof NoMemory)) throw error;
+      // Could not be fetched into memory: have the browser download the address.
+      return await saveFrom(pdf, candidate, settings, race, "ebsco");
+    }
   } catch (error) {
     // Its tab was closed under it: whatever that broke is not worth reporting.
     if (halt.stopped) throw new Stopped();

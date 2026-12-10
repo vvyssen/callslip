@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "Stand-in download manager",
+  "version": "1.0",
+  "description": "For the tests: does what a download manager's extension does to other extensions' downloads.",
+  "permissions": ["downloads"],
+  "background": { "service_worker": "worker.js" }
+}

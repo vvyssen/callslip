@@ -16,7 +16,8 @@
     "downloads",
     "storage",
     "scripting",
-    "webRequest"
+    "webRequest",
+    "offscreen"
   ],
   "host_permissions": [
     "https://*.ebsco.com/*",

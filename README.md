@@ -96,7 +96,7 @@ What it does not change: one paper per request, the same routes, and the same 30
 
 EBSCO is not a subject database. It hosts many databases that libraries subscribe to, each with its own field: Business Source for business and management, Academic Search for general scholarship, and others for psychology, education, nursing and so on. For a business school the first is the one that matters, since it carries the full text of a great many management journals. Which databases and years you get depends on your library's subscription. Callslip uses EBSCO as one more way to reach a PDF when the publisher's site does not give it to you. For INFORMS journals it is the only way a library has: since 2026 INFORMS provides institutional online access through EBSCO alone.
 
-**How Callslip uses it.** EBSCO publishes one address per article, by DOI. It is the door that library link resolvers and EBSCO's own Passport extension come in through. Callslip opens that address in a background tab. If you are signed in and your library has the full text, EBSCO forwards the tab to its PDF viewer. The moment the viewer asks EBSCO for the PDF, Callslip saves that same address and closes the tab, so the file is fetched once. It does not search EBSCO, type into its pages or press its buttons.
+**How Callslip uses it.** EBSCO publishes one address per article, by DOI. It is the door that library link resolvers and EBSCO's own Passport extension come in through. Callslip opens that address in a background tab. If you are signed in and your library has the full text, EBSCO forwards the tab to its PDF viewer. The moment the viewer asks EBSCO for the PDF, Callslip closes the tab and fetches that same address itself, so the file is fetched once. It checks that what arrived is a PDF and saves it from memory under its name, which is how EBSCO's own Download button saves it. A download manager that takes the browser's downloads over cannot take this one, so the paper does not end up as `retrieve.pdf`. It does not search EBSCO, type into its pages or press its buttons.
 
 ## What is and isn't covered
 
@@ -109,6 +109,7 @@ EBSCO is not a subject database. It hosts many databases that libraries subscrib
 **Known limits**
 
 - The EBSCO route relies on three things on EBSCO's side: its per-DOI address, its PDF viewer, and the server the viewer loads the PDF from. If EBSCO changes any of them the route stops working until Callslip is updated; the popup then offers the paper's EBSCO page to open by hand.
+- Another extension can rename what Callslip downloads. Chrome asks every extension that listens what a download should be called, and a download manager's extension typically answers. Callslip answers too, for its own downloads only, and Chrome goes by the extension installed last. So on the publisher, proxy and open-access routes a paper can still come out under the server's name if such an extension was installed after Callslip; the EBSCO route is not affected. If a download manager takes one of those downloads over altogether, the route reports "taken over by a download manager" and the file is wherever that program put it.
 - Web-VPN portals that rewrite addresses (common at universities in mainland China) cannot be used as the proxy link. On campus or on a full VPN the publisher route works without it.
 - Proxy links from the university list are used as listed there; some may be out of date. **Sign in** in settings shows at once whether yours works.
 - The direct addresses for publishers other than INFORMS follow each platform's standard pattern; only Nature and IOP were confirmed against the live sites.
@@ -117,7 +118,7 @@ EBSCO is not a subject database. It hosts many databases that libraries subscrib
 
 Callslip has no server and no analytics. The title or DOI you search goes to Crossref; the DOI of the paper you download goes to OpenAlex; the download itself goes to the publisher, your library proxy or EBSCO, as it would if you clicked the link yourself. When you click its button, it reads the address and article tags of the page you are on, and that stays in your browser. Settings stay in the browser. It uses the sessions you are already signed in to and never sees a password. If you switch the command line on, how each requested download went is told to the `paper-fetch` command on the same computer and goes no further. Details: [PRIVACY.md](PRIVACY.md).
 
-Permissions it asks for: **activeTab** (read the page you click the button on), **downloads** (save the PDF), **storage** (settings), and **scripting on ebsco.com** (see where EBSCO's page has got to), and **webRequest on EBSCO's sites** (be told which address EBSCO's viewer asks for the PDF at; requests are only observed, never blocked or changed). Optionally, and only if you allow it when asked: **your library proxy's site**, to show whether you are signed in.
+Permissions it asks for: **activeTab** (read the page you click the button on), **downloads** (save the PDF), **storage** (settings), and **scripting on ebsco.com** (see where EBSCO's page has got to), **webRequest on EBSCO's sites** (be told which address EBSCO's viewer asks for the PDF at; requests are only observed, never blocked or changed), and **offscreen** (hold EBSCO's PDF in memory for the moment it takes to save it). Optionally, and only if you allow it when asked: **your library proxy's site**, to show whether you are signed in.
 
 ## Disclaimer
 
@@ -156,9 +157,10 @@ extension/
   popup.*         the popup, including reading the page it is opened on
   options.*       the settings page
   bridge.*        the page the paper-fetch command opens to ask for a paper
+  offscreen.*     holds EBSCO's PDF in memory while it is saved
   theme.css       colours and shared controls (light and dark)
 cli/              paper-fetch, the command for a terminal
-tests/            unit and end-to-end tests, stand-in publisher and library sites
+tests/            unit and end-to-end tests, stand-in publisher and library sites, a stand-in download manager
 ```
 
 No build step, no dependencies.

@@ -354,10 +354,11 @@ export async function startFakeSites({ dir, port, ebscoDoi }) {
       if (host === "content.ebscohost.com" && path === "/cds/retrieve") {
         // As EBSCO sends it: no file name, readable from any page.
         const headers = { "Content-Type": "application/pdf", "Content-Length": PDF.length, "Access-Control-Allow-Origin": "*" };
-        // The viewer's request says which page it comes from; a download says
-        // nothing. (Which of the two reaches the server first is not fixed: the
-        // tab can be closed before the viewer's request has left the browser.)
-        const fromViewer = Boolean(req.headers.origin);
+        // The viewer's request says it comes from EBSCO's page; the extension's
+        // own request and a plain download say nothing. (Which reaches the
+        // server first is not fixed: the tab can be closed before the viewer's
+        // request has left the browser.)
+        const fromViewer = req.headers.origin === "https://research.ebsco.com";
         if (fromViewer) hits.push(`${host}/from-viewer${url.search}`);
         // A request given up before the file was through is noted.
         res.on("close", () => {

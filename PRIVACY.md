@@ -35,7 +35,9 @@ Off unless you switch it on in settings. With it on, the `paper-fetch` command o
 
 - Your library proxy's site (optional, asked for the first time you press Sign in in settings): read the proxy's sign-in page, so the settings page can show whether you are signed in and sign you out. If you decline, downloads work the same; only that indicator is missing.
 - `activeTab`: read the page you click the button on, as described above. It gives no access to your other tabs or your browsing history.
-- `downloads`: save the PDF and check that what arrived is a PDF.
+- `downloads`: save the PDF and check that what arrived is a PDF. While one of its own downloads is on its way, it also answers Chrome's question about what that file should be called. It gives no answer for any other download, and it is not listening when none of its own is running.
 - `storage`: keep the settings above.
 - `scripting` on `ebsco.com`: in the background tab the extension opens on the paper's EBSCO page, read whether you are signed in and whether EBSCO has the article (and, only if the browser did not report it, which address EBSCO's viewer loaded the PDF from). Nothing on the page is filled in or clicked, and the tab is closed afterwards.
 - `webRequest`, on EBSCO's sites only: while that tab is open, be told which address EBSCO's viewer asks for the PDF at. Requests are only observed; none is blocked or changed.
+- EBSCO's content server (`content.ebscohost.com`): fetch the PDF from the address the viewer asked for, once, in place of the viewer.
+- `offscreen`: a page of the extension without a window holds that PDF in memory for the moment it takes to save it, and is closed afterwards. A background worker cannot hand the browser a file itself. The PDF goes nowhere but your Downloads folder.
