@@ -75,7 +75,38 @@ export const NO_PATTERN = {
   file: "fare2018technical.pdf",
 };
 
-const PDF = Buffer.concat([Buffer.from("%PDF-1.4\n% callslip test file\n"), Buffer.alloc(40000, 0x20)]);
+// A small but real PDF: one page that names every stand-in paper, so that
+// something checking the file against the paper (cli/paper-fetch.mjs does)
+// finds it there, and padding to make it the size of a short article.
+function makePdf(lines) {
+  const plain = (text) => text.replace(/[^\x20-\x7e]/g, "?").replace(/[\\()]/g, "\\$&");
+  const text = `BT /F1 10 Tf 50 760 Td 14 TL\n${lines.map((line) => `(${plain(line)}) Tj T*`).join("\n")}\nET`;
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+    `<< /Length ${text.length} >>\nstream\n${text}\nendstream`,
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    `<< /Length 40000 >>\nstream\n${" ".repeat(40000)}\nendstream`,
+  ];
+  let file = "%PDF-1.4\n% callslip test file\n";
+  const offsets = objects.map((body, index) => {
+    const at = file.length;
+    file += `${index + 1} 0 obj\n${body}\nendobj\n`;
+    return at;
+  });
+  const xref = file.length;
+  file += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  file += offsets.map((at) => `${String(at).padStart(10, "0")} 00000 n \n`).join("");
+  file += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(file, "latin1");
+}
+const PDF = makePdf([
+  "Callslip test file",
+  ...INFORMS.flatMap((paper) => [paper.title, `https://doi.org/${paper.doi}`]),
+  NO_PATTERN.title,
+  "Scholarly Context Not Found: One in Five Articles Suffers from Reference Rot",
+]);
 const page = (title, body, head = "") =>
   `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title>${head}</head><body>${body}</body></html>`;
 

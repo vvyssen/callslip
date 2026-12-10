@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Callslip · command line</title>
+  <link rel="stylesheet" href="theme.css">
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <main class="page">
+    <header class="page-head">
+      <img src="icons/icon.svg" width="32" height="32" alt="">
+      <div class="page-title">
+        <h1>Callslip <span class="brand-zh" lang="zh-Hans">取经</span></h1>
+        <p>Asked for from the command line</p>
+      </div>
+    </header>
+
+    <section class="card">
+      <h2 id="what">paper-fetch</h2>
+      <p id="status" class="lede" role="status" aria-live="polite"></p>
+      <ul id="steps" class="hint" hidden></ul>
+      <div class="control">
+        <button id="act" class="btn" type="button" hidden></button>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="bridge.js"></script>
+</body>
+</html>

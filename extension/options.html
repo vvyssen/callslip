@@ -104,6 +104,27 @@
         otherwise the matches are listed and you choose.
       </p>
     </section>
+    <section class="card">
+      <h2>Command line</h2>
+      <label class="switch setting-switch">
+        <span class="switch-text">Let the paper-fetch command on this computer ask for papers</span>
+        <input id="bridge" type="checkbox">
+        <span class="track"></span>
+      </label>
+      <div class="setting after-switch">
+        <div class="control">
+          <input id="bridgeSetup" class="input" readonly spellcheck="false" aria-label="Set-up command">
+          <button id="copySetup" class="btn" type="button">Copy</button>
+        </div>
+        <p class="hint">
+          Off unless you switch it on. With it on, a program on this computer can have
+          Callslip fetch a paper by its DOI: one paper per request, by the same routes,
+          with the sessions this browser is signed in to, and under the same limit of 30
+          papers an hour. Web pages cannot ask. Run the command above once in a terminal
+          so that paper-fetch knows which extension to ask.
+        </p>
+      </div>
+    </section>
   </main>
 
   <script type="module" src="options.js"></script>

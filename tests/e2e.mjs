@@ -6,12 +6,14 @@
 // Sites that need a library login are replaced by stand-ins (fake-sites.mjs).
 // Crossref, OpenAlex and two open-access articles are the real thing, so the
 // test needs a network connection. Requires Chrome and openssl.
-import { cpSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import net from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { launch, sleep } from "./cdp.mjs";
 import { startFakeSites, PROXY_LINK, OTHER_PROXY_LINK, PAGE_PERMISSIONS, INFORMS, NO_PATTERN } from "./fake-sites.mjs";
+import { ask, fetchOne, loadConfig, Unreachable } from "../cli/paper-fetch.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const shotsAt = process.argv.indexOf("--shots");
@@ -584,6 +586,78 @@ try {
   check("download folder is saved", settings.subfolder === "Papers");
   check("threshold is clamped to its range", settings.autoThreshold === 0.5, String(settings.autoThreshold));
   check("path preview follows the folder", (await text(options, "preview")) === "Downloads/Papers/2018/smith2018supply.pdf", await text(options, "preview"));
+
+  // ------------------------------------------------ the command line
+  // cli/paper-fetch.mjs asks for a paper by opening the extension's
+  // command-line page in the browser and waiting to hear back. Here the page
+  // is opened in the test browser; the real command hands it to Chrome.
+  const cliOut = join(work, "cli-out");
+  const cliConfig = { ...loadConfig(join(work, "no-such-config.json")), extension_id: id, delay: 0 };
+  const inBrowser = (url) => browser.open(url);
+  const bridgeTabs = async () => (await browser.targets()).filter((target) => target.type === "page" && target.url.includes("/bridge.html"));
+  const closeBridgeTabs = async () => {
+    for (const target of await bridgeTabs()) await browser.send("Target.closeTarget", { targetId: target.targetId });
+  };
+  const newestJob = async () => (await job(popup))?.id || null;
+
+  let lastJob = await newestJob();
+  const refusal = await fetchOne(INFORMS[0].doi, cliConfig, { outdir: cliOut, open: inBrowser }).then(() => null, (error) => error);
+  check("the command line is turned away until it is switched on in settings", refusal instanceof Unreachable && /switch on/.test(refusal.message) && (await newestJob()) === lastJob, String(refusal?.message));
+  check("and the page it opened says how to switch it on", (await bridgeTabs()).length === 1);
+  await closeBridgeTabs();
+
+  await evaluate(options, "(document.getElementById('bridge').click(), true)");
+  await sleep(400);
+  check("the switch is in settings, with the command that tells paper-fetch which extension to ask", (await message(options, { type: "settings:get" })).settings.bridge === true && (await evaluate(options, "document.getElementById('bridgeSetup').value")) === `paper-fetch setup ${id}`);
+
+  let fetched = await fetchOne(INFORMS[0].doi, cliConfig, { outdir: cliOut, bib: true, open: inBrowser });
+  const filed = join(cliOut, "2019", INFORMS[0].file);
+  check("a paper asked for from the command line is fetched by the extension and filed by year", fetched.status === "ok" && fetched.source === "EBSCO" && fetched.path === filed && existsSync(filed) && readFileSync(filed).subarray(0, 5).toString() === "%PDF-", JSON.stringify(fetched));
+  const record = existsSync(fetched.sidecar || "") ? JSON.parse(readFileSync(fetched.sidecar, "utf8")) : {};
+  check("with a record beside it, and a BibTeX entry when asked", record.doi === INFORMS[0].doi && record.source === "EBSCO" && /^[0-9a-f]{64}$/.test(record.sha256 || "") && /@article\{green2019sharp,/.test(existsSync(fetched.bib || "") ? readFileSync(fetched.bib, "utf8") : ""), JSON.stringify(record));
+  // null when poppler is not installed and only the file's header could be checked
+  check("the file is checked against the paper", fetched.pages === 1 || fetched.pages === null, `${fetched.pages} ${record.checked}`);
+  await sleep(500);
+  check("the page closes itself when it is done", (await bridgeTabs()).length === 0);
+
+  lastJob = await newestJob();
+  fetched = await fetchOne(INFORMS[0].doi, cliConfig, { outdir: cliOut, open: inBrowser });
+  check("a paper that is already there is not asked for again", fetched.status === "exists" && fetched.path === filed && (await newestJob()) === lastJob, JSON.stringify(fetched));
+
+  // A sign-in stands in the way, and the free copy was not wanted.
+  fake.behave.ebsco = { signedOut: true };
+  fetched = await fetchOne(IN_EBSCO.doi, cliConfig, { outdir: cliOut, oa: false, open: inBrowser });
+  delete fake.behave.ebsco;
+  check("a sign-in that is needed is reported as that", fetched.status === "failed" && fetched.login === true && fetched.reasons.includes("EBSCO: sign-in required"), JSON.stringify(fetched));
+  check("without the open-access copy when it was not asked for", stepOf(await job(popup), "oa").state === "skipped" && stepOf(await job(popup), "oa").detail === "not asked for", routes(await job(popup)));
+  const [waiting] = await bridgeTabs();
+  const waitingPage = waiting ? await browser.attach(waiting.targetId) : null;
+  check("and the page stays, with the way to sign in", Boolean(waitingPage) && (await text(waitingPage, "act")) === "Sign in at EBSCO");
+  await closeBridgeTabs();
+
+  // The same address opened again later (from the history, a restored
+  // session): nobody is listening, so nothing is fetched.
+  const deadPort = await new Promise((resolve) => {
+    const probe = net.createServer().listen(0, "127.0.0.1", () => {
+      const { port } = probe.address();
+      probe.close(() => resolve(port));
+    });
+  });
+  lastJob = await newestJob();
+  const stale = await browser.open(`chrome-extension://${id}/bridge.html?doi=${encodeURIComponent(INFORMS[1].doi)}&port=${deadPort}&token=${"0".repeat(32)}`);
+  await waitFor(stale, "/no longer waiting/.test(document.getElementById('status').textContent)", 10000).catch(() => {});
+  check("the page fetches nothing when no command is waiting for it", /no longer waiting/.test(await text(stale, "status")) && (await newestJob()) === lastJob, await text(stale, "status"));
+  await closeBridgeTabs();
+
+  // A web page must not be able to do what the command does.
+  const webPage = await browser.open(informsPage);
+  await waitFor(webPage, "document.readyState === 'complete'", 15000);
+  await evaluate(webPage, `(location.href = 'chrome-extension://${id}/bridge.html?doi=${INFORMS[1].doi}&port=${deadPort}&token=${"1".repeat(32)}', true)`).catch(() => {});
+  await sleep(1200);
+  check("a web page cannot open the command-line page", (await bridgeTabs()).length === 0, JSON.stringify((await bridgeTabs()).map((target) => target.url)));
+
+  const silent = await ask({ ...cliConfig, extension_id: "a".repeat(32) }, { ping: "1" }, { open: () => {}, startWait: 1200 }).then(() => null, (error) => error);
+  check("an extension that does not answer is said to be out of reach, not waited for", silent instanceof Unreachable, String(silent?.message));
 
   // ------------------------------------------------ Crossref out of reach
   // A second browser, in which Crossref's address leads to a stand-in that

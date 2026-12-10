@@ -127,6 +127,7 @@ function toCandidate(item) {
     volume: item.volume || "",
     issue: item.issue || "",
     firstPage: (item.page || "").split("-")[0].trim(),
+    pages: item.page || "",
   };
 }
 

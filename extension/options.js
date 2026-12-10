@@ -67,6 +67,10 @@ const CONTROLS = {
     show: (settings) => ($("autoDefault").checked = Boolean(settings.autoDefault)),
     read: () => ({ autoDefault: $("autoDefault").checked }),
   },
+  bridge: {
+    show: (settings) => ($("bridge").checked = Boolean(settings.bridge)),
+    read: () => ({ bridge: $("bridge").checked }),
+  },
 };
 
 function show(settings) {
@@ -224,6 +228,17 @@ for (const id of Object.keys(CONTROLS)) {
   });
 }
 $("subfolder").addEventListener("input", showPreview);
+// The command has to be told which extension to ask; this one's name is its id.
+$("bridgeSetup").value = `paper-fetch setup ${chrome.runtime.id}`;
+$("bridgeSetup").addEventListener("focus", () => $("bridgeSetup").select());
+$("copySetup").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText($("bridgeSetup").value);
+    flash("Copied");
+  } catch {
+    $("bridgeSetup").select(); // copying was not allowed: leave it selected to copy by hand
+  }
+});
 $("openEbsco").addEventListener("click", () => {
   chrome.tabs.create({ url: "https://research.ebsco.com/" });
 });

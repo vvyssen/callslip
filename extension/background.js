@@ -21,6 +21,7 @@ const DEFAULTS = {
   autoMargin: 0.05,
   autoDefault: false,
   subfolder: "",
+  bridge: false, // whether the paper-fetch command on this computer may ask for papers (bridge.js)
 };
 
 const JOBS_KEY = "jobs";
@@ -733,22 +734,30 @@ async function raceRoutes(steps, candidate, settings, publish) {
   return { won, stopped };
 }
 
-// Fetches the paper for a job that has already been announced.
-async function runJob(job, candidate) {
+// Fetches the paper for a job that has already been announced. `options` come
+// with the request: { openAccess: false } leaves the free copy out, for someone
+// who wants the published version or nothing.
+async function runJob(job, candidate, options = {}) {
   const settings = await getSettings();
   job.candidate = { doi: candidate.doi, title: candidate.title };
   job.steps = planSteps(candidate, settings);
   const publish = () => publishJob(job);
-  await publish();
 
   // The open-access copy is the last resort: it is often an earlier version of
   // the paper, so it never competes with the routes to the published one. Only
   // the lookup is done ahead of time.
-  const free = job.steps.find((step) => step.key === "oa");
-  const lookup = openAccess(candidate.doi).catch(() => ({ pdfs: [], page: null, unreachable: true }));
+  let free = job.steps.find((step) => step.key === "oa");
+  if (options.openAccess === false) {
+    Object.assign(free, { state: "skipped", detail: "not asked for" });
+    free = null;
+  }
+  await publish();
+  const lookup = free
+    ? openAccess(candidate.doi).catch(() => ({ pdfs: [], page: null, unreachable: true }))
+    : null;
 
   let won = null;
-  let waiting = job.steps.filter((step) => step.state === "pending" && step !== free);
+  let waiting = job.steps.filter((step) => step.state === "pending" && step.key !== "oa");
   // A publisher whose papers libraries get only through EBSCO: EBSCO is asked
   // first and alone. The publisher's own site would only refuse, so nothing is
   // requested from it unless EBSCO turns out to have no answer.
@@ -837,7 +846,7 @@ async function noteSave(doi) {
 
 // Starts fetching a paper and answers as soon as the job exists; the popup
 // hears the rest through storage. The same paper is not fetched twice at once.
-async function startDownload(candidate) {
+async function startDownload(candidate, options = {}) {
   if (!candidate?.doi) return { error: "Nothing selected." };
   const key = candidate.doi.toLowerCase();
   if (inFlight.has(key)) return { error: "This paper is already downloading." };
@@ -865,11 +874,11 @@ async function startDownload(candidate) {
     inFlight.delete(key);
     throw error;
   }
-  fetchPaper(job, candidate).finally(() => inFlight.delete(key));
+  fetchPaper(job, candidate, options).finally(() => inFlight.delete(key));
   return { id: job.id };
 }
 
-async function fetchPaper(job, candidate) {
+async function fetchPaper(job, candidate, options) {
   // Chrome shuts an extension's background worker down after 30 seconds without
   // extension activity, and waiting on a slow server is not activity. A job cut
   // off that way would stay "downloading" for good.
@@ -882,7 +891,7 @@ async function fetchPaper(job, candidate) {
       const record = await crossrefByDoi(candidate.doi, 6000).catch(() => null);
       if (record) candidate = { ...candidate, ...record };
     }
-    await runJob(job, candidate);
+    await runJob(job, candidate, options);
     if (job.status === "done") await noteSave(candidate.doi);
   } catch (error) {
     // Nothing above is expected to throw; if it does, the job must not be left
@@ -919,7 +928,12 @@ const HANDLERS = {
     await chrome.storage.session.set({ [SEARCH_KEY]: { query, candidates } });
     return { candidates };
   },
-  download: (message) => startDownload(message.candidate),
+  // What Crossref says about one DOI, without it becoming the popup's search.
+  async lookup(message) {
+    const doi = parseDoi(message.doi || "");
+    return { candidate: doi ? await crossrefByDoi(doi, 8000).catch(() => null) : null };
+  },
+  download: (message) => startDownload(message.candidate, message.options || {}),
   "jobs:dismiss": async (message) => ({ jobs: await dismissJobs({ id: message.id }) }),
   "jobs:clear": async (message) => ({ jobs: await dismissJobs({ keep: message.keep || [] }) }),
   "settings:get": async () => ({ settings: await getSettings() }),

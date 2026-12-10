@@ -11,6 +11,7 @@ Callslip has no server of its own, no account, no analytics and no advertising. 
 | You download | An ordinary download request for the PDF | The publisher, your library's proxy, or EBSCO |
 | The settings page is open, and you allowed it | Requests to your library proxy's own sign-in address, to see whether you are signed in. Nothing about you is added to them. | Your library's proxy |
 | You search for your university in settings | A request for the public list of library proxies. What you type is matched in your browser and is not sent. | libproxy-db.org |
+| The `paper-fetch` command asks for a paper, and you switched “Command line” on | How that download went: the DOI and title, where the file was saved, and what each route ran into | That command, on your own computer (`127.0.0.1`). It does not leave the machine. |
 
 The download requests are the same ones your browser would make if you clicked the link yourself, and they carry the sessions you are already signed in to. Callslip does not read, copy or store your cookies or passwords.
 
@@ -20,11 +21,15 @@ When you click the Callslip button, it reads the page that tab is showing: its a
 
 ## What is stored, and where
 
-- Your settings (proxy link, whether to use EBSCO, download folder, auto-download preferences) are kept in the browser's extension storage on your computer.
+- Your settings (proxy link, whether to use EBSCO, download folder, auto-download preferences, whether the command line may ask for papers) are kept in the browser's extension storage on your computer.
 - The times at which papers were saved in the last hour are kept there too. They are what the limit of 30 papers an hour is counted from. No titles or DOIs are kept with them.
 - The last search, the last download's progress and the DOIs of the papers saved are kept until you close the browser, so the popup can show them when reopened and auto-download does not fetch the same paper twice.
 
 Nothing else is stored. Removing the extension removes all of it.
+
+## The command line
+
+Off unless you switch it on in settings. With it on, the `paper-fetch` command on your computer can open a page of the extension and have it fetch one paper by its DOI, the way a click would. Only a program on your computer can open that page; a web page cannot. The page does nothing unless the command that opened it is still listening, and it reports to that command alone. The command keeps its own settings in `~/.config/paper-fetch/config.json` (where to file papers, and which extension to ask); it holds no cookies or passwords.
 
 ## Permissions
 

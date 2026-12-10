@@ -32,7 +32,7 @@ When no route works, the popup says what each one ran into and gives you a link 
 
 Why it exists: on the INFORMS site, signing in through the author's university no longer leads to a download, so every paper meant a detour through the library's databases. Callslip makes that detour for you.
 
-Disclaimer: Callslip works only through the university sign-in you complete yourself. It is not a download service: it does not supply papers, share access, or download on anyone's behalf. Do not use it for bulk downloading; publisher licences forbid it. It saves one paper per click, has no queue or "download all", and stops at 30 papers an hour. It has no server and no analytics, and it never sees your password. Not affiliated with INFORMS, EBSCO, Crossref or OpenAlex.
+Disclaimer: Callslip works only through the university sign-in you complete yourself. It is not a download service: it does not supply papers, share access, or download on anyone's behalf. Do not use it for bulk downloading; publisher licences forbid it. It saves one paper per request, has no queue or "download all", and stops at 30 papers an hour. A setting that is off by default lets a command-line tool on the same computer ask for one paper at a time, under the same limit. It has no server and no analytics, and it never sees your password. Not affiliated with INFORMS, EBSCO, Crossref or OpenAlex.
 
 Setup: on campus it needs none. Off campus, type your university's name in settings and pick it from the list of about 1,500 libraries.
 
