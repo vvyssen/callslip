@@ -1,4 +1,4 @@
-import { publisherOf, parseDoi, doiFromUrl, pdfNear, proxyFromUrl, sleep } from "./lib.js";
+import { publisherOf, parseDoi, doiFromUrl, pdfNear, proxyFromUrl, paperFromTags, sleep } from "./lib.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -78,7 +78,10 @@ function scanPage() {
     if (key) (tags[key] ||= []).push(node.getAttribute("content").trim());
   }
   const all = (...keys) => keys.flatMap((key) => tags[key] || []);
-  const doi = (all("citation_doi", "prism.doi", "dc.identifier.doi", "bepress_citation_doi", "dc.identifier")
+  // Sites often say the same thing under two names; the first name that is
+  // there is the one that is read.
+  const first = (...keys) => keys.map((key) => tags[key] || []).find((values) => values.length) || [];
+  const doi =(all("citation_doi", "prism.doi", "dc.identifier.doi", "bepress_citation_doi", "dc.identifier")
     .map((value) => value.match(DOI))
     .find(Boolean) || [""])[0];
 
@@ -101,9 +104,18 @@ function scanPage() {
   return {
     doi,
     pdf: all("citation_pdf_url")[0] || "",
+    // How the page describes its own paper, for when Crossref cannot be asked.
+    title: first("citation_title", "dc.title", "prism.title", "bepress_citation_title")[0] || "",
+    authors: first("citation_author", "dc.creator", "bepress_citation_author"),
+    dates: first("citation_publication_date", "citation_date", "prism.publicationdate", "dc.date", "citation_online_date"),
+    journal: first("citation_journal_title", "prism.publicationname")[0] || "",
     items: [...titles].slice(0, 40).map(([id, title]) => ({ doi: id, title })),
   };
 }
+
+// How long Crossref gets to answer about a paper whose page already says
+// what it is.
+const PAGE_PATIENCE = 6000;
 
 // How long the page gets to answer. On a slow connection an article page can
 // stay half-loaded for half a minute, and the popup must not sit waiting for it.
@@ -136,6 +148,7 @@ function describePage(tab, scan) {
     loading: tab.status !== "complete",
     doi,
     pdf: /^https?:\/\//i.test(scan?.pdf || "") ? scan.pdf : (doi && pdfNear(doi, tab.url)) || "",
+    paper: paperFromTags({ ...scan, doi }),
     items: scan?.items || [],
     proxy: proxyFromUrl(tab.url),
   };
@@ -363,6 +376,21 @@ function showPageList(items) {
   select(Math.max(0, state.candidates.findIndex((candidate) => sameDoi(candidate.doi, chosen))));
 }
 
+// Crossref could not be asked, but the page has already said which paper it
+// is. That is offered instead, so the paper you are looking at does not depend
+// on Crossref being up. Left alone once the person has typed something else.
+function offerPagePaper() {
+  const paper = state.page?.paper;
+  if (!paper || !sameDoi(formQuery().title, state.page.doi)) return;
+  state.candidates = [{ ...paper }];
+  state.fromPage = false;
+  state.searchedKey = queryKey(formQuery());
+  setNotice("Crossref isn't answering. This is the paper as the page describes it.");
+  claimPagePaper();
+  renderMatches();
+  select(0);
+}
+
 // Looks up the paper of the page the popup is on and shows it. With
 // auto-download switched on, clicking the toolbar button on a paper's page is
 // the whole request, so the download starts as well; a page that is not
@@ -370,13 +398,20 @@ function showPageList(items) {
 async function showPagePaper() {
   $("title").value = state.page.doi;
   fitTitle();
-  await runSearch({ auto: false });
+  // A page that describes its own paper does not have to wait long for
+  // Crossref: if it is slow to answer, the page's description is used.
+  const outcome = await runSearch({ auto: false, budget: state.page.paper ? PAGE_PATIENCE : undefined });
+  if (outcome === "error") offerPagePaper();
   const [only, ...others] = state.candidates;
   if (!only) {
-    // Not a paper Crossref knows: say nothing and start blank.
-    $("title").value = "";
-    fitTitle();
-    setNotice(GUIDE);
+    // Crossref could not be asked and the page does not describe its paper:
+    // the reason stays on screen, and the DOI in the field, so Enter tries again.
+    if (outcome !== "error") {
+      // Not a paper Crossref knows: say nothing and start blank.
+      $("title").value = "";
+      fitTitle();
+      setNotice(GUIDE);
+    }
   } else if ($("auto").checked && !others.length && sameDoi(only.doi, state.page.doi) && !state.touched && !onItsWay(only.doi)) {
     // Saved already: looking at the page again must not fetch a second copy.
     if (state.savedDois.includes(only.doi.toLowerCase())) state.note = "Already saved. Press Enter for another copy.";
@@ -585,8 +620,10 @@ function resetList() {
 }
 
 // `auto` is off for the lookup of the page the popup opened on, which decides
-// for itself whether to download (see showPagePaper).
-async function runSearch({ auto = true } = {}) {
+// for itself whether to download (see showPagePaper). `budget` is how long
+// Crossref gets to answer, when that should be less than usual. Answers
+// "found", "none" or "error" (Crossref could not be asked).
+async function runSearch({ auto = true, budget } = {}) {
   if (state.searching) return;
   const query = formQuery();
   if (!query.title) {
@@ -601,7 +638,7 @@ async function runSearch({ auto = true } = {}) {
   setSearching(true);
   setNotice("Searching Crossref…", "loading");
   try {
-    const response = await send({ type: "search", query });
+    const response = await send({ type: "search", query, budget });
     if (response?.error) throw new Error(response.error);
     state.candidates = response?.candidates || [];
     state.searchedKey = queryKey(query);
@@ -611,7 +648,7 @@ async function runSearch({ auto = true } = {}) {
           ? "Crossref doesn't know that DOI. Try the title instead."
           : "No match on Crossref. Check the title, or add an author or year.",
       );
-      return;
+      return "none";
     }
     setNotice("");
     claimPagePaper();
@@ -625,8 +662,10 @@ async function runSearch({ auto = true } = {}) {
         renderFoot();
       }
     }
+    return "found";
   } catch (error) {
     setNotice(error.message, "error");
+    return "error";
   } finally {
     setSearching(false);
   }

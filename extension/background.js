@@ -116,10 +116,12 @@ function setSettings(patch) {
 
 // ------------------------------------------------------------------ search
 
-async function search(query) {
+// `budget` is how long Crossref gets to answer for a DOI, in milliseconds;
+// the popup keeps it short when it has another way to name the paper.
+async function search(query, budget) {
   const doi = parseDoi(query.title);
   if (doi) {
-    const hit = await crossrefByDoi(doi);
+    const hit = await crossrefByDoi(doi, budget);
     return hit ? [{ ...hit, score: 1, titleScore: 1, exact: true }] : [];
   }
   const items = await crossrefSearch(query);
@@ -167,7 +169,23 @@ function rejectReason(item) {
   if (/html|^text\/|json|xml/.test(mime)) {
     return looksLikeSignIn(item.finalUrl || item.url) ? "sign-in required" : "got a web page, not a PDF";
   }
-  return item.fileSize >= 20000 ? null : "not a PDF";
+  return saysPdf(item) && item.fileSize >= 20000 ? null : "not a PDF";
+}
+
+// Some servers send a PDF under a type that says nothing ("application/
+// octet-stream"), and so do servers sending something else entirely. The file
+// itself cannot be opened from here, so the address has to speak for it: the
+// one asked for, or the one the server forwarded to, must name a PDF
+// (".../paper.pdf", "/doi/pdf/...", "?format=pdf", a file name in a signed
+// link). Otherwise the file is turned down rather than saved as "<key>.pdf".
+function saysPdf(item) {
+  return [item.url, item.finalUrl].some((address) => {
+    let text = address || "";
+    try {
+      text = decodeURIComponent(text);
+    } catch {}
+    return /(^|[^a-z0-9])pdf(?![a-z0-9])/i.test(text);
+  });
 }
 
 // What the start of a response says about it: null while nothing has arrived,
@@ -182,7 +200,10 @@ function firstLook(item) {
     return { reason: signIn ? "sign-in required" : "got a web page, not a PDF" };
   }
   if (!mime && !item.filename && !item.bytesReceived && item.state === "in_progress") return null;
-  return { pdf: true }; // a type that says nothing: let it finish, then judge it
+  // A type that says nothing, at an address that does not name a PDF either:
+  // turned down now, before it can stop the other routes.
+  if (mime && !saysPdf(item)) return { reason: "not a PDF" };
+  return { pdf: true }; // let it finish, then judge it
 }
 
 // Stops a download wherever it is and leaves nothing of it behind.
@@ -409,13 +430,28 @@ async function readEbsco(tabId, func, door) {
 // EBSCO's app other than the PDF viewer (the record's details, an HTML-only
 // article) means there is no PDF to save; it has to stay put for a moment
 // before that is believed, in case the app is only passing through.
+//
+// EBSCO can also hand the tab to a sign-in page on a host this extension may
+// not read: its older search.ebscohost.com, or a university's own sign-in. The
+// browser then gives no address for the tab at all. A tab that has finished
+// loading such a page and stays on it is waiting for someone to sign in; a
+// single sign-on that is only passing through moves on well within the wait.
+const ELSEWHERE_WAIT = 5000;
+
 async function ebscoArrival(tabId, door, timeout = 40000) {
   const start = Date.now();
   let resting = { url: "", since: 0 };
+  let elsewhere = 0; // since when the tab has rested on a page that cannot be read
   while (Date.now() - start < timeout) {
     const tab = await chrome.tabs.get(tabId);
     const url = tab.url || "";
     if (EBSCO_VIEWER.test(url)) return { viewer: true, url };
+    if (tab.status === "complete" && !url) {
+      elsewhere ||= Date.now();
+      if (Date.now() - elsewhere >= ELSEWHERE_WAIT) return { signIn: true };
+    } else {
+      elsewhere = 0;
+    }
     if (tab.status === "complete") {
       if (EBSCO_APP.test(url)) {
         if (resting.url !== url) resting = { url, since: Date.now() };
@@ -841,8 +877,9 @@ async function fetchPaper(job, candidate) {
   try {
     // A paper picked from a list on a web page comes with a title only; the
     // file name needs its author and year.
+    // Only the file name hangs on this, so it gets a few seconds and no more.
     if (!candidate.authors?.length || !candidate.year) {
-      const record = await crossrefByDoi(candidate.doi).catch(() => null);
+      const record = await crossrefByDoi(candidate.doi, 6000).catch(() => null);
       if (record) candidate = { ...candidate, ...record };
     }
     await runJob(job, candidate);
@@ -878,7 +915,7 @@ sweepStaleJobs();
 const HANDLERS = {
   async search(message) {
     const query = message.query || {};
-    const candidates = await search(query);
+    const candidates = await search(query, Number(message.budget) > 0 ? Number(message.budget) : undefined);
     await chrome.storage.session.set({ [SEARCH_KEY]: { query, candidates } });
     return { candidates };
   },

@@ -79,6 +79,21 @@ eq("scope: an http link may be upgraded by the server", lib.proxyScope("http://l
 eq("scope: OpenAthens has no such check", lib.proxyScope("https://go.openathens.net/redirector/uni.edu?url="), null);
 eq("scope: not a link", lib.proxyScope("nonsense"), null);
 
+// the paper as its own page describes it, for when Crossref cannot be asked
+eq(
+  "page paper: Dublin Core tags, as on INFORMS",
+  lib.paperFromTags({ doi: "10.1287/mnsc.2018.3063", title: "A Sharp Test of the Portability of Expertise", authors: ["Etan A. Green", "Justin M. Rao"], dates: ["2019-08-01"], journal: "Management Science" }),
+  { doi: "10.1287/mnsc.2018.3063", title: "A Sharp Test of the Portability of Expertise", authors: ["Etan A. Green", "Justin M. Rao"], families: ["Green", "Rao"], year: 2019, journal: "Management Science", type: "" },
+);
+const inverted = lib.paperFromTags({ doi: "doi:10.1016/j.ijpe.2017.12.006", title: " On technical   inefficiency ", authors: ["Färe, Rolf", "Karagiannis, Giannis"], dates: ["2018/03"] });
+eq("page paper: 'Family, Given' is turned round", inverted.authors, ["Rolf Färe", "Giannis Karagiannis"]);
+eq("page paper: and names the file the same way", lib.citeKey(inverted), "fare2018technical");
+eq("page paper: the DOI and title are cleaned up", [inverted.doi, inverted.title], ["10.1016/j.ijpe.2017.12.006", "On technical inefficiency"]);
+eq("page paper: no date, no year", lib.paperFromTags({ doi: "10.1287/x", title: "T", authors: [], dates: ["n.d."] }).year, null);
+eq("page paper: a page that gives no title describes nothing", lib.paperFromTags({ doi: "10.1287/x", title: "" }), null);
+eq("page paper: nor does one without a DOI", lib.paperFromTags({ doi: "", title: "A title" }), null);
+eq("page paper: a page that could not be read", lib.paperFromTags({ doi: "10.1287/x" }), null);
+
 // matching
 eq("similarity: identical after normalising", lib.titleSimilarity("Supply-Chain Resilience: A Review", "supply chain resilience – a review"), 1);
 near("similarity: one-word title inside a long query stays low", lib.titleSimilarity("Supply chain resilience under disruption risk and uncertainty", "Resilience"), 0, 0.5);

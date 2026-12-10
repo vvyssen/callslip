@@ -426,6 +426,18 @@ try {
   result = await download(onPage, () => key(onPage, "Enter"));
   check("a page's citation_pdf_url is used when the publisher is unknown", result.status === "done" && result.provider === "This page" && result.filename === NO_PATTERN.file, `${result.status} ${result.provider || ""} ${result.filename || ""} ${routes(result)}`);
 
+  // The link answers "application/octet-stream", which says nothing about
+  // what the file is. The address is then what decides.
+  onPage = await popupOn(NO_PATTERN.vaguePage);
+  await listed(onPage);
+  result = await download(onPage, () => key(onPage, "Enter"));
+  check("a PDF sent under a type that says nothing is accepted when its address names a PDF", result.status === "done" && result.provider === "This page" && isPdf(result.filename), `${result.status} ${result.provider || ""} ${result.filename || ""} ${routes(result)}`);
+  onPage = await popupOn(NO_PATTERN.notPdfPage);
+  await listed(onPage);
+  result = await download(onPage, () => key(onPage, "Enter"));
+  check("anything else sent under such a type is turned down, not saved as the paper", stepOf(result, "page")?.state === "failed" && stepOf(result, "page").detail === "not a PDF" && result.provider !== "This page", routes(result));
+  check("nothing but PDFs left in Downloads", saved().every(isPdf), JSON.stringify(saved()));
+
   // ------------------------------------------------ EBSCO route
   fake.hits.length = 0;
   await search(popup, IN_EBSCO.doi);
@@ -450,6 +462,18 @@ try {
   check("with the paper's EBSCO page to sign in on", signedOut.action?.label === "Sign in at EBSCO" && signedOut.action?.url === `https://openurl.ebsco.com/contentitem/doi:${encodeURIComponent(IN_EBSCO.doi)}`, JSON.stringify(signedOut.action));
   check("its tab is closed then too", !(await browser.targets()).some((target) => target.type === "page" && target.url.includes("ebsco")));
 
+  // EBSCO hands the tab to a sign-in page on a host the extension may not
+  // read, so the browser gives it no address for the tab. A page that stays
+  // put there is taken for what it is, instead of being waited out.
+  fake.behave.ebsco = { elsewhere: true };
+  result = await download(popup, () => key(popup, "Enter"));
+  delete fake.behave.ebsco;
+  const elsewhere = stepOf(result, "ebsco");
+  took = result.finishedAt - result.startedAt;
+  check("a sign-in page the extension cannot read is still recognised as one", elsewhere.state === "failed" && elsewhere.detail === "sign-in required" && elsewhere.action?.label === "Sign in at EBSCO", JSON.stringify(elsewhere));
+  check("well before the time EBSCO is given to open an article is up", took < 25000, `${took}ms in all, open access included`);
+  check("and its tab is closed", !(await browser.targets()).some((target) => target.type === "page" && target.url.includes("ebsco")));
+
   // The connection to EBSCO is dropped: said at once, not waited out.
   fake.behave.ebsco = { dropped: true };
   result = await download(popup, () => key(popup, "Enter"));
@@ -468,7 +492,9 @@ try {
   took = result.finishedAt - result.startedAt;
   check("the PDF is saved as soon as EBSCO's viewer asks for it, without waiting for the viewer", result.status === "done" && result.provider === "EBSCO" && took < 5000, `${took}ms ${routes(result)}`);
   await sleep(500);
-  check("and closing the tab cuts the viewer's own request short", fake.hits.includes("content.ebscohost.com/abandoned?content=right1"), JSON.stringify(fake.hits.filter((hit) => hit.includes("content."))));
+  // Either the viewer's request was given up half-way, or the tab was closed
+  // before it had even left the browser.
+  check("and closing the tab cuts the viewer's own request short", fake.hits.includes("content.ebscohost.com/abandoned?content=right1") || !fake.hits.includes("content.ebscohost.com/from-viewer?content=right1"), JSON.stringify(fake.hits.filter((hit) => hit.includes("content."))));
 
   // ------------------------------------------------ the hourly ceiling
   const savedSoFar = await evaluate(popup, "chrome.storage.local.get('savedAt').then((data) => (data.savedAt || []).length)");
@@ -558,6 +584,63 @@ try {
   check("download folder is saved", settings.subfolder === "Papers");
   check("threshold is clamped to its range", settings.autoThreshold === 0.5, String(settings.autoThreshold));
   check("path preview follows the folder", (await text(options, "preview")) === "Downloads/Papers/2018/smith2018supply.pdf", await text(options, "preview"));
+
+  // ------------------------------------------------ Crossref out of reach
+  // A second browser, in which Crossref's address leads to a stand-in that
+  // hangs up on every request, or takes it and never answers.
+  const second = await launch({ profile: join(work, "profile-2"), downloads: join(work, "downloads-2"), extraArgs: fake.chromeArgsNoCrossref });
+  try {
+    const id2 = await second.loadExtension(extension);
+    await sleep(1200);
+    const popupUrl2 = `chrome-extension://${id2}/popup.html`;
+    const popup2 = await second.open(popupUrl2);
+    const popupOn2 = async (url) => {
+      const page = await second.open(url);
+      await second.waitFor(page, "location.href !== 'about:blank' && document.readyState === 'complete'", 15000);
+      const find = `chrome.tabs.query({}).then((tabs) => tabs.find((tab) => tab.url === ${JSON.stringify(url)})?.id ?? null)`;
+      await second.waitFor(popup2, `${find}.then((id) => id !== null)`, 8000);
+      return second.open(`${popupUrl2}?tab=${await second.evaluate(popup2, find)}`);
+    };
+    const shown = (page) => second.evaluate(page, `({
+      count: document.getElementById('count').textContent,
+      title: document.querySelector('#results .item-title')?.textContent || '',
+      meta: document.querySelector('#results .item-meta')?.textContent || '',
+      notice: document.getElementById('notice').textContent,
+      searching: document.getElementById('search').disabled,
+      field: document.getElementById('title').value,
+    })`);
+    const settled = (page, timeout) => second.waitFor(page, "!document.getElementById('search').disabled && document.getElementById('notice').textContent !== 'Searching Crossref…' && document.getElementById('title').value.length > 0", timeout).then(() => true, () => false);
+
+    fake.behave.crossref = "down";
+    let onPage2 = await popupOn2(informsPage);
+    await settled(onPage2, 15000);
+    let seen = await shown(onPage2);
+    check("with Crossref unreachable, the paper on the page is still offered, as the page describes it", seen.count === "On this page" && seen.title === INFORMS[0].title && /Green.*2019/.test(seen.meta) && /Crossref isn't answering/.test(seen.notice), JSON.stringify(seen));
+    await second.key(onPage2, "Enter");
+    await second.waitFor(onPage2, "chrome.storage.session.get('jobs').then((data) => (data.jobs || []).length > 0 && data.jobs.every((item) => item.status !== 'running'))", 60000, 400).catch(() => {});
+    const [got] = await second.evaluate(onPage2, "chrome.storage.session.get('jobs').then((data) => data.jobs || [])");
+    check("and it is saved under the author and year the page gives", got?.status === "done" && got.provider === "EBSCO" && got.filename === INFORMS[0].file && readFileSync(join(work, "downloads-2", INFORMS[0].file)).subarray(0, 5).toString() === "%PDF-", `${got?.status} ${got?.provider || ""} ${got?.filename || ""}`);
+
+    await second.evaluate(popup2, `(() => { const t = document.getElementById('title'); t.focus(); t.value = ''; t.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+    await second.send("Input.insertText", { text: PAYWALLED.title }, popup2);
+    await second.key(popup2, "Enter");
+    await settled(popup2, 15000);
+    seen = await shown(popup2);
+    check("a title typed in while Crossref is unreachable says so, and can be tried again", /Can't reach Crossref/.test(seen.notice) && !seen.searching && seen.field === PAYWALLED.title, JSON.stringify(seen));
+
+    // The request is taken and never answered. This used to leave the popup
+    // on "Searching" for good.
+    fake.behave.crossref = "hang";
+    began = Date.now();
+    onPage2 = await popupOn2(`https://pubsonline.informs.org/doi/${INFORMS[1].doi}`);
+    const cameBack = await settled(onPage2, 30000);
+    took = Date.now() - began;
+    seen = await shown(onPage2);
+    check("a Crossref that never answers is given up on, and the page's paper is offered", cameBack && took < 12000 && seen.count === "On this page" && seen.title === INFORMS[1].title, `${took}ms ${JSON.stringify(seen)}`);
+    delete fake.behave.crossref;
+  } finally {
+    await second.close();
+  }
 
   check("no errors in the extension's consoles", errors.length === 0, errors.join(" | "));
 } catch (error) {

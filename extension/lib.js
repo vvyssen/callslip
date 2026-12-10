@@ -133,15 +133,41 @@ function toCandidate(item) {
 // Returns parsed JSON, or null for 404. Retries only what can succeed on retry.
 // No key is sent: this is Crossref's free public pool (one request a second
 // per IP at the time of writing), and a search is a single request.
-async function crossrefGet(url) {
+//
+// A server that takes the request and then says nothing would otherwise be
+// waited on for good, with the popup stuck on "Searching". So each attempt gets
+// `wait` to answer, and all of them together no longer than `budget`.
+//
+// Looking a DOI up takes Crossref about a second, so an attempt that has heard
+// nothing after a few is given up and made again. A search by title is another
+// matter: on a busy day it can take Crossref ten seconds and more, and asking
+// again would only start it over. It gets one long wait instead (SEARCH_WAIT),
+// kept under the 30 seconds after which Chrome shuts down a background worker
+// that is still waiting for an answer.
+const LOOKUP_WAIT = 8000;
+const SEARCH_WAIT = 25000;
+
+async function crossrefGet(url, budget = 15000, wait = LOOKUP_WAIT) {
+  const deadline = Date.now() + budget;
   let lastError = null;
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    if (attempt) await sleep(1200 * attempt);
+    if (attempt) {
+      const pause = 1200 * attempt;
+      if (deadline - Date.now() <= pause) break;
+      await sleep(pause);
+    }
     let response;
     try {
-      response = await fetch(url, { headers: { Accept: "application/json" } });
-    } catch {
-      lastError = new Error("Can't reach Crossref. Check your connection.");
+      response = await fetch(url, {
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(Math.max(1, Math.min(wait, deadline - Date.now()))),
+      });
+    } catch (error) {
+      lastError = new Error(
+        error?.name === "TimeoutError"
+          ? "Crossref is not answering. Try again in a moment."
+          : "Can't reach Crossref. Check your connection.",
+      );
       continue;
     }
     if (response.status === 404) return null;
@@ -164,7 +190,7 @@ async function crossrefWorks(params, rows) {
     "select",
     "DOI,title,author,issued,published-print,published-online,container-title,type,ISSN,volume,issue,page",
   );
-  const payload = await crossrefGet(url);
+  const payload = await crossrefGet(url, SEARCH_WAIT, SEARCH_WAIT);
   return (payload?.message?.items || [])
     .map(toCandidate)
     .filter((candidate) => candidate.doi && candidate.title);
@@ -188,10 +214,39 @@ export async function crossrefSearch({ title, author, year, rows = 10 }) {
   return [...byTitle, ...byReference.filter((candidate) => !seen.has(candidate.doi.toLowerCase()))];
 }
 
-export async function crossrefByDoi(doi) {
-  const payload = await crossrefGet(`https://api.crossref.org/works/${encodeURIComponent(doi)}`);
+export async function crossrefByDoi(doi, budget) {
+  const payload = await crossrefGet(`https://api.crossref.org/works/${encodeURIComponent(doi)}`, budget);
   const candidate = payload?.message ? toCandidate(payload.message) : null;
   return candidate && candidate.doi && candidate.title ? candidate : null;
+}
+
+// The paper as its own page describes it, from the tags scholarly sites
+// publish for search engines (citation_*, Dublin Core). Used when Crossref
+// cannot be asked: the page has already named the paper. Null without a DOI
+// and a title. `tags` is what scanPage() in the popup collects.
+export function paperFromTags(tags) {
+  const doi = parseDoi(tags?.doi || "");
+  const title = plainText(tags?.title || "");
+  if (!doi || !title) return null;
+  // "Green, Etan A." and "Etan A. Green" both occur; the family name goes last.
+  const authors = (tags.authors || [])
+    .map((name) => {
+      const [family, given] = plainText(name).split(/\s*,\s*/);
+      return given ? `${given} ${family}` : family;
+    })
+    .filter(Boolean);
+  const year = (tags.dates || [])
+    .map((date) => String(date).match(/\b(1[89]|20)\d\d\b/))
+    .find(Boolean);
+  return {
+    doi,
+    title,
+    authors,
+    families: authors.map((name) => name.split(" ").pop()),
+    year: year ? Number(year[0]) : null,
+    journal: plainText(tags.journal || ""),
+    type: "",
+  };
 }
 
 // A DOI or a DOI link pasted in place of a title.

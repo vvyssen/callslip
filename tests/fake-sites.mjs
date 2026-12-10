@@ -10,8 +10,11 @@
 //   journal.example-press.org       a publisher we have no address pattern for
 //   openurl.ebsco.com               EBSCO's public door: one address per article
 //   research.ebsco.com              EBSCO's PDF viewer and record pages
+//   search.ebscohost.com            EBSCO's older sign-in host, which the extension may not read
 //   content.ebscohost.com           where that viewer loads the PDF from
 //   libproxy-db.org                 the public directory of library proxies
+//   api.crossref.org                only in a browser started with chromeArgsNoCrossref:
+//                                   a Crossref that hangs up, or never answers
 //
 // The stand-ins carry the same handles the extension looks for on the real
 // sites: Dublin Core / citation_* meta tags, /doi/ links, and for EBSCO the
@@ -41,6 +44,7 @@ const HOSTS = [
   "journal.example-press.org",
   "openurl.ebsco.com",
   "research.ebsco.com",
+  "search.ebscohost.com",
   "content.ebscohost.com",
   "libproxy-db.org",
 ];
@@ -56,14 +60,18 @@ export const PAGE_PERMISSIONS = [
 
 // Real papers, so that Crossref recognises their DOIs.
 export const INFORMS = [
-  { doi: "10.1287/mnsc.2018.3063", title: "A Sharp Test of the Portability of Expertise", file: "green2019sharp.pdf" },
-  { doi: "10.1287/mnsc.2019.3426", title: "The Uncertain Value of Uncertainty: When Consumers Are Unwilling to Pay for What They Like", file: "moon2020uncertain.pdf" },
-  { doi: "10.1287/mnsc.2019.3400", title: "How Stress Affects Performance and Competitiveness Across Gender", file: "cahlikova2020how.pdf" },
+  { doi: "10.1287/mnsc.2018.3063", title: "A Sharp Test of the Portability of Expertise", file: "green2019sharp.pdf", creators: ["Etan A. Green", "Justin M. Rao", "David Rothschild"], date: "2019-08-01" },
+  { doi: "10.1287/mnsc.2019.3426", title: "The Uncertain Value of Uncertainty: When Consumers Are Unwilling to Pay for What They Like", file: "moon2020uncertain.pdf", creators: ["Alice Moon", "Leif D. Nelson"], date: "2020-10-01" },
+  { doi: "10.1287/mnsc.2019.3400", title: "How Stress Affects Performance and Competitiveness Across Gender", file: "cahlikova2020how.pdf", creators: ["Jana Cahlíková", "Lubomír Cingl", "Ian Levely"], date: "2020-08-01" },
 ];
 export const NO_PATTERN = {
   doi: "10.1016/j.ijpe.2017.12.006",
   title: "On technical inefficiency indicators at the industry level",
   page: "https://journal.example-press.org/article/1",
+  // The same article, with a PDF link that answers under a type that says
+  // nothing: once with the PDF, once with something that is not one.
+  vaguePage: "https://journal.example-press.org/article/2",
+  notPdfPage: "https://journal.example-press.org/article/3",
   file: "fare2018technical.pdf",
 };
 
@@ -83,6 +91,8 @@ function informsArticle(doi, { stalled = false } = {}) {
      <h2>Related</h2><ul>${related}</ul>`,
     // As on the real site: the first dc.Identifier is not the DOI.
     `<meta name="dc.Title" content="${paper.title}">
+     ${(paper.creators || []).map((name) => `<meta name="dc.Creator" content="${name}">`).join("")}
+     ${paper.date ? `<meta name="dc.Date" scheme="WTN8601" content="${paper.date}">` : ""}
      <meta name="dc.Identifier" scheme="publisher-id" content="${doi.split("/")[1]}">
      <meta name="dc.Identifier" scheme="doi" content="${doi}">${stalled ? STALLED_SCRIPT : ""}`,
   );
@@ -130,8 +140,11 @@ export async function startFakeSites({ dir, port, ebscoDoi }) {
   //   cut    start sending a PDF, then drop the connection
   // behave.ebsco = { signedOut: true } makes EBSCO treat the visitor as a stranger.
   // behave.ebsco = { dropped: true } hangs up on anyone asking for EBSCO's door.
-  // behave.ebsco = { slowViewer: true } makes the next PDF request (the viewer's
-  // own) trickle in over several seconds; requests after it are answered at once.
+  // behave.ebsco = { slowViewer: true } makes the PDF trickle in over several
+  // seconds when it is the viewer asking; a download is answered at once.
+  // behave.ebsco = { elsewhere: true } forwards EBSCO's door to a sign-in page on
+  // a host the extension has no permission to read.
+  // behave.crossref = "hang" leaves Crossref's stand-in silent; otherwise it hangs up.
   const behave = {};
   const withPdf = { [ebscoDoi]: "right1", [INFORMS[0].doi]: "informs0" };
   const withoutPdf = { [INFORMS[1].doi]: "nopdf1" };
@@ -220,14 +233,26 @@ export async function startFakeSites({ dir, port, ebscoDoi }) {
         return path.startsWith("/doi/pdf/") ? pdf("proxied.pdf") : paywall();
       }
 
+      if (host === "api.crossref.org") {
+        if (behave.crossref === "hang") return undefined; // the request is taken and never answered
+        return void res.destroy();
+      }
+
       if (host === "journal.example-press.org") {
         if (path === "/files/paper.pdf") return pdf("paper.pdf");
+        // A PDF under a type that says nothing; the address is what names it.
+        if (path === "/files/vague.pdf") return send(PDF, "application/octet-stream");
+        // The same type with a web page inside, at an address that names nothing.
+        if (path === "/files/blob") {
+          return send(Buffer.concat([Buffer.from("<html><body>Your session has expired."), Buffer.alloc(30000, 0x20)]), "application/octet-stream");
+        }
+        const link = { "/article/2": "vague.pdf", "/article/3": "blob" }[path] || "paper.pdf";
         return send(page(
           NO_PATTERN.title,
           `<h1>${NO_PATTERN.title}</h1>`,
           `<meta name="citation_title" content="${NO_PATTERN.title}">
            <meta name="citation_doi" content="${NO_PATTERN.doi}">
-           <meta name="citation_pdf_url" content="https://journal.example-press.org/files/paper.pdf">`,
+           <meta name="citation_pdf_url" content="https://journal.example-press.org/files/${link}">`,
         ));
       }
 
@@ -243,6 +268,7 @@ export async function startFakeSites({ dir, port, ebscoDoi }) {
 
       if (host === "openurl.ebsco.com") {
         if (behave.ebsco?.dropped) return void res.destroy();
+        if (behave.ebsco?.elsewhere) return redirect("https://search.ebscohost.com/login.aspx?authtype=sso");
         const signedOut = Boolean(behave.ebsco?.signedOut);
         // Like the real page: the sign-in state is in the page's data, and the
         // page moves on by itself a moment after it has loaded.
@@ -290,15 +316,23 @@ export async function startFakeSites({ dir, port, ebscoDoi }) {
         }
       }
 
+      if (host === "search.ebscohost.com") {
+        return send(page("Sign In | EBSCO", '<h1>Sign in</h1><form><input name="user"><input name="password" type="password"></form>'));
+      }
+
       if (host === "content.ebscohost.com" && path === "/cds/retrieve") {
         // As EBSCO sends it: no file name, readable from any page.
         const headers = { "Content-Type": "application/pdf", "Content-Length": PDF.length, "Access-Control-Allow-Origin": "*" };
+        // The viewer's request says which page it comes from; a download says
+        // nothing. (Which of the two reaches the server first is not fixed: the
+        // tab can be closed before the viewer's request has left the browser.)
+        const fromViewer = Boolean(req.headers.origin);
+        if (fromViewer) hits.push(`${host}/from-viewer${url.search}`);
         // A request given up before the file was through is noted.
         res.on("close", () => {
           if (!res.writableEnded) hits.push(`${host}/abandoned${url.search}`);
         });
-        if (behave.ebsco?.slowViewer && !behave.ebsco.served) {
-          behave.ebsco.served = true;
+        if (behave.ebsco?.slowViewer && fromViewer) {
           res.writeHead(200, headers);
           res.write(PDF.subarray(0, 2000));
           return void setTimeout(() => res.end(PDF.subarray(2000)), 8000);
@@ -312,6 +346,13 @@ export async function startFakeSites({ dir, port, ebscoDoi }) {
     },
   );
   await new Promise((resolve) => server.listen(port, "127.0.0.1", resolve));
+  // Sends every stand-in host to this server and everything else straight to
+  // the network (a system proxy would look the names up itself).
+  const argsFor = (hosts) => [
+    `--host-resolver-rules=${hosts.map((name) => `MAP ${name} 127.0.0.1:${port}`).join(", ")}`,
+    "--no-proxy-server",
+    "--ignore-certificate-errors",
+  ];
   return {
     hits,
     behave,
@@ -319,12 +360,8 @@ export async function startFakeSites({ dir, port, ebscoDoi }) {
       server.close();
       server.closeAllConnections();
     },
-    // Sends every stand-in host to this server and everything else straight to
-    // the network (a system proxy would look the names up itself).
-    chromeArgs: [
-      `--host-resolver-rules=${HOSTS.map((name) => `MAP ${name} 127.0.0.1:${port}`).join(", ")}`,
-      "--no-proxy-server",
-      "--ignore-certificate-errors",
-    ],
+    chromeArgs: argsFor(HOSTS),
+    // For a browser in which Crossref cannot be reached either.
+    chromeArgsNoCrossref: argsFor([...HOSTS, "api.crossref.org"]),
   };
 }
